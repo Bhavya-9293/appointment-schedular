@@ -4,6 +4,8 @@ import { TypeOrmModule, TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { Doctor } from './modules/doctors/doctor.entity';
 import { DoctorsModule } from './modules/doctors/doctors.module';
 import { Appointment } from './modules/appointments/appointment.entity';
+import { DoctorLeave } from './modules/appointments/doctor-leave.entity';
+import { ClinicHoliday } from './modules/appointments/clinic-holiday.entity';
 import { AppointmentsModule } from './modules/appointments/appointments.module';
 
 @Module({
@@ -13,7 +15,7 @@ import { AppointmentsModule } from './modules/appointments/appointments.module';
       inject: [ConfigService],
       useFactory: (cfg: ConfigService): TypeOrmModuleOptions => {
         const dbType = cfg.get<string>('DB_TYPE', 'sqlite');
-        const entities = [Doctor, Appointment];
+        const entities = [Doctor, Appointment, DoctorLeave, ClinicHoliday];
         if (dbType === 'postgres') {
           return {
             type: 'postgres',

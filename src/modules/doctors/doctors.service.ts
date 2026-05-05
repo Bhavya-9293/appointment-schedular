@@ -18,9 +18,17 @@ export class DoctorsService {
 
   async create(dto: CreateDoctorDto): Promise<Doctor> {
     this.validateWindow(dto.startTime, dto.endTime, dto.slotDurationMinutes);
+    
+    // Check for existing doctor with same name
+    const existing = await this.doctors.findOne({ where: { name: dto.name } });
+    if (existing) {
+      throw new BadRequestException(`Doctor named "${dto.name}" already exists`);
+    }
+    
     const doctor = this.doctors.create({
       name: dto.name,
       specialization: dto.specialization ?? null,
+      address: dto.address ?? null,
       availableDays: [...new Set(dto.availableDays)].sort((a, b) => a - b),
       startTime: dto.startTime,
       endTime: dto.endTime,

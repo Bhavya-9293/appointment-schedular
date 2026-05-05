@@ -4,6 +4,8 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { Doctor } from '../doctors/doctor.entity';
 import { Appointment } from './appointment.entity';
 import { AvailabilityService } from './availability.service';
+import { DoctorLeave } from './doctor-leave.entity';
+import { ClinicHoliday } from './clinic-holiday.entity';
 
 /**
  * Unit tests with hand-rolled in-memory repositories. Verifies the
@@ -35,6 +37,65 @@ class FakeAppointmentRepo {
   }
 }
 
+class FakeDoctorLeaveRepo {
+  private doctorId?: string;
+  private date?: string;
+
+  constructor(
+    private rows: {
+      doctorId: string;
+      startDate: string;
+      endDate: string;
+      startTime?: string | null;
+      endTime?: string | null;
+    }[],
+  ) {}
+
+  createQueryBuilder(_alias: string) {
+    return {
+      where: (clause: string, params: { doctorId: string }) => {
+        this.doctorId = params.doctorId;
+        return this;
+      },
+      andWhere: (clause: string, params: { date: string }) => {
+        this.date = params.date;
+        return this;
+      },
+      getMany: (): Promise<typeof this.rows> =>
+        Promise.resolve(
+          this.rows.filter(
+            (r) =>
+              r.doctorId === this.doctorId &&
+              r.startDate <= this.date! &&
+              r.endDate >= this.date!,
+          ),
+        ),
+    };
+  }
+}
+
+class FakeClinicHolidayRepo {
+  private date?: string;
+
+  constructor(private rows: { date: string; closed: boolean }[]) {}
+
+  createQueryBuilder(_alias: string) {
+    return {
+      where: (clause: string, params: { closed: boolean }) => {
+        return this;
+      },
+      andWhere: (clause: string, params: { date: string }) => {
+        this.date = params.date;
+        return this;
+      },
+      getOne: (): Promise<{ date: string; closed: boolean } | null> =>
+        Promise.resolve(
+          this.rows.find((row) => row.date === this.date && row.closed) ?? null,
+        ),
+    };
+  }
+}
+
 function makeDoctor(overrides: Partial<Doctor> = {}): Doctor {
   return {
     id: 'doc-1',
@@ -54,6 +115,8 @@ function makeDoctor(overrides: Partial<Doctor> = {}): Doctor {
 async function build(
   doctors: Doctor[],
   appts: Pick<Appointment, 'doctorId' | 'appointmentDate' | 'slotTime'>[],
+  leaves: { doctorId: string; startDate: string; endDate: string }[] = [],
+  holidays: { date: string; closed: boolean }[] = [],
   configMap: Record<string, unknown> = {},
 ): Promise<AvailabilityService> {
   const moduleRef = await Test.createTestingModule({
@@ -61,6 +124,8 @@ async function build(
       AvailabilityService,
       { provide: getRepositoryToken(Doctor), useValue: new FakeDoctorRepo(doctors) },
       { provide: getRepositoryToken(Appointment), useValue: new FakeAppointmentRepo(appts) },
+      { provide: getRepositoryToken(DoctorLeave), useValue: new FakeDoctorLeaveRepo(leaves) },
+      { provide: getRepositoryToken(ClinicHoliday), useValue: new FakeClinicHolidayRepo(holidays) },
       {
         provide: ConfigService,
         useValue: { get: (k: string, d?: unknown) => configMap[k] ?? d },
@@ -102,6 +167,41 @@ describe('AvailabilityService.findNextAvailableDay', () => {
     expect(res.nextAvailableDay?.date).toBe('2025-01-06');
   });
 
+  it('skips doctor leave days', async () => {
+    const doctor = makeDoctor({ availableDays: [1, 2, 3, 4, 5, 6] });
+    const leaves = [{ doctorId: 'doc-1', startDate: '2025-01-06', endDate: '2025-01-06' }];
+    const svc = await build([doctor], [], leaves);
+    const res = await svc.findNextAvailableDay('doc-1', '2025-01-06', 7);
+    expect(res.nextAvailableDay?.date).toBe('2025-01-07');
+  });
+
+  it('skips clinic holidays', async () => {
+    const doctor = makeDoctor({ availableDays: [1, 2, 3, 4, 5, 6] });
+    const holidays = [{ date: '2025-01-06', closed: true }];
+    const svc = await build([doctor], [], [], holidays);
+    const res = await svc.findNextAvailableDay('doc-1', '2025-01-06', 7);
+    expect(res.nextAvailableDay?.date).toBe('2025-01-07');
+  });
+
+  it('retains same-day availability when leave blocks only part of the day', async () => {
+    const doctor = makeDoctor({ availableDays: [1, 2, 3, 4, 5, 6] });
+    const leaves = [
+      {
+        doctorId: 'doc-1',
+        startDate: '2025-01-06',
+        endDate: '2025-01-06',
+        startTime: '09:00',
+        endTime: '12:00',
+      },
+    ];
+    const svc = await build([doctor], [], leaves);
+    const res = await svc.findNextAvailableDay('doc-1', '2025-01-06', 7);
+    expect(res.found).toBe(true);
+    expect(res.nextAvailableDay?.date).toBe('2025-01-06');
+    expect(res.nextAvailableDay?.availableSlots).not.toContain('09:00');
+    expect(res.nextAvailableDay?.availableSlots).toContain('12:00');
+  });
+
   it('returns not-found when horizon exhausted', async () => {
     const doctor = makeDoctor({ availableDays: [] }); // never works
     const svc = await build([doctor], []);
@@ -113,7 +213,7 @@ describe('AvailabilityService.findNextAvailableDay', () => {
 
   it('uses configured fallback when maxLookaheadDays not provided', async () => {
     const doctor = makeDoctor({ availableDays: [] });
-    const svc = await build([doctor], [], { BOOKING_MAX_LOOKAHEAD_DAYS: 2 });
+    const svc = await build([doctor], [], [], [], { BOOKING_MAX_LOOKAHEAD_DAYS: 2 });
     const res = await svc.findNextAvailableDay('doc-1', '2025-01-06');
     expect(res.maxLookaheadDays).toBe(2);
     expect(res.found).toBe(false);

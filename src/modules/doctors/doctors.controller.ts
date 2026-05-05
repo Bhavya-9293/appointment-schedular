@@ -34,6 +34,12 @@ export class DoctorsController {
     return this.service.findOne(id);
   }
 
+  @Get(':id/address')
+  async getAddress(@Param('id', new ParseUUIDPipe()) id: string): Promise<{ address: string | null }> {
+    const doctor = await this.service.findOne(id);
+    return { address: doctor.address ?? null };
+  }
+
   @Patch(':id')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,

@@ -76,7 +76,10 @@ export class AppointmentsController {
   /** PATCH /api/appointments/:id/cancel */
   @Patch('appointments/:id/cancel')
   @HttpCode(HttpStatus.OK)
-  cancel(@Param('id', new ParseUUIDPipe()) id: string): Promise<Appointment> {
-    return this.appointments.cancel(id);
+  cancel(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query('phone') phone?: string,
+  ): Promise<Appointment> {
+    return phone ? this.appointments.cancelByPatient(id, phone) : this.appointments.cancel(id);
   }
 }
