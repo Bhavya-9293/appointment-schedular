@@ -13,10 +13,13 @@ import {
   getWeekday,
   isValidDateString,
   todayDateString,
+  timeToMinutes,
 } from '../../utils/date.util';
 import { availableSlots, generateSlots } from '../../utils/slot.util';
 import { Doctor } from '../doctors/doctor.entity';
 import { Appointment } from './appointment.entity';
+import { DoctorLeave } from './doctor-leave.entity';
+import { ClinicHoliday } from './clinic-holiday.entity';
 
 export interface DayAvailability {
   date: string;
@@ -42,6 +45,10 @@ export class AvailabilityService {
     @InjectRepository(Doctor) private readonly doctors: Repository<Doctor>,
     @InjectRepository(Appointment)
     private readonly appointments: Repository<Appointment>,
+    @InjectRepository(DoctorLeave)
+    private readonly doctorLeaves: Repository<DoctorLeave>,
+    @InjectRepository(ClinicHoliday)
+    private readonly clinicHolidays: Repository<ClinicHoliday>,
     private readonly config: ConfigService,
   ) {}
 
@@ -58,7 +65,10 @@ export class AvailabilityService {
       throw new BadRequestException(`Invalid date ${date}`);
     }
     const weekday = getWeekday(date);
-    const isWorkingDay = doctor.active && doctor.availableDays.includes(weekday);
+    const clinicClosed = await this.isClinicClosed(date);
+    const leaves = await this.getLeavesForDate(doctor.id, date);
+    const hasFullDayLeave = this.hasFullDayLeave(leaves);
+    const isWorkingDay = doctor.active && doctor.availableDays.includes(weekday) && !clinicClosed && !hasFullDayLeave;
 
     if (!isWorkingDay) {
       return {
@@ -71,11 +81,33 @@ export class AvailabilityService {
       };
     }
 
-    const all = generateSlots({
+    let all = generateSlots({
       startTime: doctor.startTime,
       endTime: doctor.endTime,
       slotDurationMinutes: doctor.slotDurationMinutes,
     });
+
+    if (this.isToday(date)) {
+      const nowMinutes = this.currentTimeMinutes();
+      if (nowMinutes >= timeToMinutes(doctor.endTime)) {
+        return {
+          date,
+          weekday,
+          isWorkingDay: false,
+          totalSlots: 0,
+          bookedSlots: 0,
+          availableSlots: [],
+        };
+      }
+      all = all.filter((slot) => timeToMinutes(slot) >= nowMinutes);
+    }
+
+    if (leaves.length > 0) {
+      const blockedRanges = leaves
+        .filter((leave) => leave.startTime && leave.endTime)
+        .map((leave) => ({ start: leave.startTime!, end: leave.endTime! }));
+      all = all.filter((slot) => !blockedRanges.some((range) => this.isSlotInRange(slot, range)));
+    }
 
     const booked = await this.appointments.find({
       where: { doctorId: doctor.id, appointmentDate: date, status: In(['BOOKED']) },
@@ -110,6 +142,9 @@ export class AvailabilityService {
 
     for (let offset = 0; offset < horizon; offset++) {
       const date = addDays(start, offset);
+      if (offset === 0 && this.isConsultingOver(doctor, date)) {
+        continue;
+      }
       const day = await this.getDayAvailability(doctor, date);
       if (day.isWorkingDay && day.availableSlots.length > 0) {
         return {
@@ -145,11 +180,54 @@ export class AvailabilityService {
     if (compareDates(date, todayDateString()) < 0) {
       throw new BadRequestException('Cannot book an appointment in the past');
     }
+    if (this.isConsultingOver(doctor, date)) {
+      throw new BadRequestException('Consultation hours are over for today');
+    }
     if (!day.isWorkingDay) {
       throw new BadRequestException(`Doctor is not available on ${date}`);
     }
     if (!day.availableSlots.includes(slotTime)) {
       throw new ConflictException(`Slot ${slotTime} on ${date} is not available`);
     }
+  }
+
+  private currentTimeMinutes(): number {
+    const now = new Date();
+    return now.getHours() * 60 + now.getMinutes();
+  }
+
+  private isToday(date: string): boolean {
+    return date === todayDateString();
+  }
+
+  private isConsultingOver(doctor: Doctor, date: string): boolean {
+    if (!this.isToday(date)) return false;
+    return this.currentTimeMinutes() >= timeToMinutes(doctor.endTime);
+  }
+
+  private async getLeavesForDate(doctorId: string, date: string): Promise<DoctorLeave[]> {
+    return this.doctorLeaves
+      .createQueryBuilder('leave')
+      .where('leave.doctorId = :doctorId', { doctorId })
+      .andWhere('leave.startDate <= :date AND leave.endDate >= :date', { date })
+      .getMany();
+  }
+
+  private hasFullDayLeave(leaves: DoctorLeave[]): boolean {
+    return leaves.some((leave) => !leave.startTime || !leave.endTime);
+  }
+
+  private isSlotInRange(slot: string, range: { start: string; end: string }): boolean {
+    const minutes = timeToMinutes(slot);
+    return minutes >= timeToMinutes(range.start) && minutes < timeToMinutes(range.end);
+  }
+
+  private async isClinicClosed(date: string): Promise<boolean> {
+    const closure = await this.clinicHolidays
+      .createQueryBuilder('closure')
+      .where('closure.closed = :closed', { closed: true })
+      .andWhere('closure.startDate <= :date AND closure.endDate >= :date', { date })
+      .getOne();
+    return Boolean(closure);
   }
 }

@@ -70,6 +70,17 @@ export class AppointmentsService {
     return this.appointments.save(appt);
   }
 
+  async cancelByPatient(id: string, phone: string): Promise<Appointment> {
+    const appt = await this.appointments.findOne({ where: { id } });
+    if (!appt) throw new NotFoundException(`Appointment ${id} not found`);
+    if (appt.patientPhone !== phone) {
+      throw new NotFoundException(`Appointment ${id} not found for phone ${phone}`);
+    }
+    if (appt.status === 'CANCELLED') return appt;
+    appt.status = 'CANCELLED';
+    return this.appointments.save(appt);
+  }
+
   private isUniqueViolation(err: unknown): boolean {
     if (!(err instanceof QueryFailedError)) return false;
     const driverErr = (err as QueryFailedError & { driverError?: { code?: string } }).driverError;

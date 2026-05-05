@@ -24,6 +24,11 @@ export class CreateDoctorDto {
   @Length(2, 120)
   specialization?: string;
 
+  @IsOptional()
+  @IsString()
+  @Length(5, 250)
+  address?: string;
+
   @IsArray()
   @ArrayNotEmpty()
   @ArrayUnique()
